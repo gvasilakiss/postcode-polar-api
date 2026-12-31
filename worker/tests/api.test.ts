@@ -22,11 +22,10 @@ function createMockDB() {
                             if (sql.includes('WHERE postcode = ?')) {
                                 return MOCK_DATA.get(args[0]) ?? null;
                             }
-                            // Handle LIKE query (fuzzy/search)
-                            if (sql.includes('LIKE ?')) {
-                                const prefix = args[0].replace('%', '');
+                            // Handle prefix range query (fuzzy/search)
+                            if (sql.includes('postcode >= ? AND postcode < ?')) {
                                 for (const [key, value] of MOCK_DATA) {
-                                    if (key.startsWith(prefix)) return value;
+                                    if (key >= args[0] && key < args[1]) return value;
                                 }
                                 return null;
                             }
@@ -44,11 +43,10 @@ function createMockDB() {
                                     .filter(Boolean);
                                 return { results };
                             }
-                            // Handle LIKE query (search)
-                            if (sql.includes('LIKE ?')) {
-                                const prefix = args[0].replace('%', '');
+                            // Handle prefix range query (search)
+                            if (sql.includes('postcode >= ? AND postcode < ?')) {
                                 const results = Array.from(MOCK_DATA.values()).filter(v =>
-                                    v.postcode.startsWith(prefix)
+                                    v.postcode >= args[0] && v.postcode < args[1]
                                 );
                                 return { results };
                             }
@@ -66,6 +64,7 @@ function createMockDB() {
                     };
                 }),
                 first: vi.fn(async () => {
+                    if (sql.includes('LIMIT 1')) return { ok: 1 };
                     if (sql.includes('count(*)')) {
                         return { cnt: MOCK_DATA.size };
                     }
@@ -124,12 +123,11 @@ describe('Infrastructure Endpoints', () => {
         expect(data.runtime).toBe('Cloudflare Workers');
     });
 
-    it('GET /ready returns postcode count', async () => {
+    it('GET /ready reports ready without counting the table', async () => {
         const res = await makeRequest('/ready');
         expect(res.status).toBe(200);
         const data = await res.json() as Record<string, unknown>;
         expect(data.status).toBe('ready');
-        expect(data.postcodes_loaded).toBeDefined();
     });
 });
 
@@ -188,6 +186,14 @@ describe('GET /v1/postcode/:postcode', () => {
         // With our mock this won't match, so it should 404
         const res = await makeRequest('/v1/postcode/ZZZZ9XX');
         expect(res.status).toBe(404);
+    });
+
+    it('returns an approximate match for an unknown postcode in a known area', async () => {
+        const res = await makeRequest('/v1/postcode/OX19ZZ');
+        expect(res.status).toBe(200);
+        const data = await res.json() as Record<string, unknown>;
+        expect(data.match_type).toBe('approximate');
+        expect(data.postcode).toBe('OX1 2JD');
     });
 });
 
@@ -277,13 +283,18 @@ describe('GET /v1/postcode/search', () => {
 // ============================================
 describe('GET /v1/stats', () => {
     it('returns stats with postcode count, countries, and data version', async () => {
-        const res = await makeRequest('/v1/stats');
+        const res = await makeRequest('/v1/stats', { headers: { 'X-API-Key': 'my-secret' } }, { API_KEY: 'my-secret' });
         expect(res.status).toBe(200);
         const data = await res.json() as Record<string, unknown>;
         expect(data.success).toBe(true);
         expect(data.api_version).toBe('2.0.0');
         expect(data.data_version).toBe('2025.1');
         expect(data.total_postcodes).toBeDefined();
+    });
+
+    it('is closed to the public', async () => {
+        const res = await makeRequest('/v1/stats');
+        expect(res.status).toBe(403);
     });
 });
 

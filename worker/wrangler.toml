@@ -32,6 +32,8 @@ head_sampling_rate = 1
 # --- Production Environment ---
 [env.production]
 workers_dev = false
+# Old versions stay reachable at their preview addresses, with their old queries.
+preview_urls = false
 
 [env.production.vars]
 ALLOWED_ORIGINS = "https://app.abrodly.com,https://abrodly.com,https://sunderland.abrodly.com,https://postcode-prod.abrodly.com"
