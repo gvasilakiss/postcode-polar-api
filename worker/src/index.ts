@@ -51,6 +51,18 @@ export function extractOutwardCode(normalizedPostcode: string): string {
 }
 
 /**
+ * Bounds for "starts with prefix", as `postcode >= lower AND postcode < upper`.
+ *
+ * Do not use LIKE for this. SQLite's LIKE ignores case, so it can't use the
+ * primary key index and reads the whole table (over 2 million rows). A few of
+ * those use up the D1 daily read limit for every site on the account.
+ * "~" sorts after every letter and digit.
+ */
+export function prefixRange(prefix: string): [lower: string, upper: string] {
+    return [prefix, `${prefix}~`];
+}
+
+/**
  * Get POLAR description for a quintile value.
  */
 export function getPolarDescription(quintile: number): string {
@@ -141,11 +153,10 @@ app.get('/health', (c) => {
 // Readiness check
 app.get('/ready', async (c) => {
     try {
-        const result = await c.env.DB.prepare('SELECT count(*) as cnt FROM postcodes').first<{ cnt: number }>();
-        return c.json({
-            status: 'ready',
-            postcodes_loaded: result?.cnt ?? 0,
-        });
+        // One row is enough. Counting them would read the whole table on every check.
+        const row = await c.env.DB.prepare('SELECT 1 as ok FROM postcodes LIMIT 1').first<{ ok: number }>();
+        if (!row) return c.json({ status: 'loading', message: 'Database is empty' }, 503);
+        return c.json({ status: 'ready' });
     } catch {
         return c.json({ status: 'loading', message: 'Database not ready' }, 503);
     }
@@ -187,9 +198,9 @@ app.get('/v1/postcode/search', async (c) => {
 
     try {
         const results = await c.env.DB.prepare(
-            'SELECT postcode_display, polar4 FROM postcodes WHERE postcode LIKE ? LIMIT 10'
+            'SELECT postcode_display, polar4 FROM postcodes WHERE postcode >= ? AND postcode < ? ORDER BY postcode LIMIT 10'
         )
-            .bind(`${normalized}%`)
+            .bind(...prefixRange(normalized))
             .all<Pick<PostcodeRow, 'postcode_display' | 'polar4'>>();
 
         const searchResults: SearchResult[] = (results.results ?? []).map((row) => ({
@@ -257,9 +268,9 @@ app.get('/v1/postcode/:postcode', async (c) => {
         const outwardCode = extractOutwardCode(normalized);
         if (outwardCode.length >= 2) {
             const fuzzyResult = await c.env.DB.prepare(
-                'SELECT * FROM postcodes WHERE postcode LIKE ? LIMIT 1'
+                'SELECT * FROM postcodes WHERE postcode >= ? AND postcode < ? ORDER BY postcode LIMIT 1'
             )
-                .bind(`${outwardCode}%`)
+                .bind(...prefixRange(outwardCode))
                 .first<PostcodeRow>();
 
             if (fuzzyResult) {
@@ -420,7 +431,15 @@ app.post('/v1/postcodes/batch', async (c) => {
 });
 
 // --- Stats Endpoint ---
+// Reads the whole table twice, so it is only for the admin.
 app.get('/v1/stats', async (c) => {
+    if (!c.env.API_KEY) {
+        return c.json({ success: false, error: 'Stats require API_KEY to be configured' }, 403);
+    }
+    if (c.req.header('X-API-Key') !== c.env.API_KEY) {
+        return c.json({ success: false, error: 'Unauthorized' }, 401);
+    }
+
     try {
         const countResult = await c.env.DB.prepare('SELECT count(*) as cnt FROM postcodes').first<{
             cnt: number;
